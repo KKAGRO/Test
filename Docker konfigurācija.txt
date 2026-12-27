@@ -1,0 +1,143 @@
+volumes:
+  db_data:
+  n8n:
+  redis_data:
+x-shared: &shared
+  restart: always
+  image: n8nio/n8n:${SOFTWARE_VERSION_TAG}
+  environment:
+    DB_TYPE: postgresdb
+    DB_POSTGRESDB_HOST: db
+    DB_POSTGRESDB_PORT: 5432
+    DB_POSTGRESDB_DATABASE: ${POSTGRES_DB}
+    DB_POSTGRESDB_USER: ${POSTGRES_USER}
+    DB_POSTGRESDB_PASSWORD: ${SOFTWARE_PASSWORD}
+    EXECUTIONS_MODE: queue
+    QUEUE_BULL_REDIS_HOST: cache
+    QUEUE_HEALTH_CHECK_ACTIVE: "true"
+    WEBHOOK_TUNNEL_URL: https://${DOMAIN}
+    WEBHOOK_URL: https://${DOMAIN}
+    N8N_BASIC_AUTH_ACTIVE: "true"
+    N8N_BASIC_AUTH_USER: ${N8N_BASIC_AUTH_USER}
+    N8N_BASIC_AUTH_PASSWORD: ${SOFTWARE_PASSWORD}
+    N8N_HOST: ${DOMAIN}
+    N8N_EMAIL_MODE: "smtp"
+    N8N_SMTP_HOST: ${SMTP_HOST}
+    N8N_SMTP_PORT: ${SMTP_PORT}
+    N8N_SMTP_USER: " "
+    N8N_SMTP_PASS: " "
+    N8N_SMTP_SENDER: ${SMTP_FROM_EMAIL}
+    N8N_SMTP_SSL: "false"
+    NODE_TLS_REJECT_UNAUTHORIZED: 0
+    EXECUTIONS_DATA_PRUNE: ${EXECUTIONS_DATA_PRUNE}
+    EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_DATA_MAX_AGE}
+    EXECUTIONS_DATA_PRUNE_MAX_COUNT: ${EXECUTIONS_DATA_PRUNE_MAX_COUNT}
+    N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+    N8N_DEFAULT_BINARY_DATA_MODE: filesystem
+    N8N_PAYLOAD_SIZE_MAX: 32
+    N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE: "true"
+    N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+    OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"
+    N8N_PROXY_HOPS: 1
+    N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+    NODES_EXCLUDE: "[]"
+    N8N_RUNNERS_ENABLED: "true"
+    N8N_RUNNERS_MODE: "external"
+    N8N_RUNNERS_BROKER_LISTEN_ADDRESS: ${N8N_RUNNERS_BROKER_LISTEN_ADDRESS}
+    N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+    N8N_NATIVE_PYTHON_RUNNER: "true"
+    N8N_GIT_NODE_DISABLE_BARE_REPOS: "false"
+  extra_hosts:
+    - "DOMAIN_TO_CHANGE:0.0.0.0"
+  dns:
+    - 8.8.8.8
+    - 1.1.1.1
+    - 9.9.9.9
+  links:
+    - db
+    - cache
+  volumes:
+    - ./n8n:/home/node/.n8n
+  depends_on:
+    cache:
+      condition: service_healthy
+    db:
+      condition: service_healthy
+services:
+  db:
+    image: elestio/postgres:18
+    restart: always
+    environment:
+      PGDATA: /var/lib/postgresql/data
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${SOFTWARE_PASSWORD}
+    extra_hosts:
+      - "DOMAIN_TO_CHANGE:0.0.0.0"
+    volumes:
+      - ./db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  cache:
+    image: redis:latest
+    restart: always   
+    command: ["redis-server", "--save", "60 1", "--stop-writes-on-bgsave-error", "no"]
+    volumes:
+      - ./redis_data:/data
+    extra_hosts:
+      - "DOMAIN_TO_CHANGE:0.0.0.0"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  n8n:
+    <<: *shared
+    dns:
+      - 8.8.8.8    
+    ports:
+      - 172.17.0.1:5678:5678
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    extra_hosts:
+      - "DOMAIN_TO_CHANGE:0.0.0.0"
+  n8n-worker:
+    <<: *shared
+    command: worker
+    extra_hosts:
+      - "DOMAIN_TO_CHANGE:0.0.0.0"
+    depends_on:
+      - n8n
+  task-runners:
+    <<: *shared
+    image: n8nio/runners:${SOFTWARE_VERSION_TAG}
+    environment:
+      - N8N_RUNNERS_N8N_URI=http://n8n:5678 
+      - N8N_RUNNERS_TASK_BROKER_URI=http://n8n:5679
+      - N8N_RUNNERS_AUTH_TOKEN=${N8N_RUNNERS_AUTH_TOKEN}
+      - N8N_RUNNERS_STDLIB_ALLOW=*
+      - N8N_RUNNERS_EXTERNAL_ALLOW=*
+    volumes:
+      - ./n8n-task-runners.json:/etc/n8n-task-runners.json
+    depends_on:
+      - n8n
+  task-runners-worker:
+    <<: *shared
+    image: n8nio/runners:${SOFTWARE_VERSION_TAG}
+    environment:
+      - N8N_RUNNERS_N8N_URI=http://n8n-worker:5678 
+      - N8N_RUNNERS_TASK_BROKER_URI=http://n8n-worker:5679
+      - N8N_RUNNERS_AUTH_TOKEN=${N8N_RUNNERS_AUTH_TOKEN}
+      - N8N_RUNNERS_STDLIB_ALLOW=*
+      - N8N_RUNNERS_EXTERNAL_ALLOW=*
+    volumes:
+      - ./n8n-task-runners.json:/etc/n8n-task-runners.json
+    depends_on:
+      - n8n-worker
